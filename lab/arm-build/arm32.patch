@@ -1,0 +1,617 @@
+diff --git a/examples/arm-iowait.rs b/examples/arm-iowait.rs
+new file mode 100644
+index 000000000..5ce546944
+--- /dev/null
++++ b/examples/arm-iowait.rs
+@@ -0,0 +1,21 @@
++// Compare PBS metrics to the same kernel sample on armhf.
++use proxmox_sys::linux::procfs::{CLOCK_TICKS, read_proc_stat};
++
++fn main() -> Result<(), anyhow::Error> {
++    let ticks = unsafe { libc::sysconf(libc::_SC_CLK_TCK) };
++    assert!(ticks > 0);
++    assert_eq!(*CLOCK_TICKS, ticks as f64);
++    let mut a = read_proc_stat()?;
++    for _ in 0..4 {
++        std::thread::sleep(std::time::Duration::from_millis(1500));
++        let b = read_proc_stat()?;
++        let total = b.total - a.total;
++        assert!(total > 0);
++        let wait = b.iowait.saturating_sub(a.iowait).min(total);
++        let measured = wait as f64 / total as f64;
++        println!("ticks {total} wait {wait} reported {} measured {measured}", b.iowait_percent);
++        assert_eq!(b.iowait_percent, measured);
++        a = b;
++    }
++    Ok(())
++}
+diff --git a/examples/arm-lock-timeout.rs b/examples/arm-lock-timeout.rs
+new file mode 100644
+index 000000000..337baab8b
+--- /dev/null
++++ b/examples/arm-lock-timeout.rs
+@@ -0,0 +1,26 @@
++// Run in a disposable directory with an outer timeout to catch a broken timer ABI.
++use std::fs::File;
++use std::io::ErrorKind;
++use std::time::{Duration, Instant};
++
++use proxmox_sys::fs::lock_file;
++
++fn main() -> std::io::Result<()> {
++    let path = "arm-lock-test.lck";
++    let mut holder = File::create_new(path)?;
++    let mut contender = File::open(path)?;
++    std::fs::remove_file(path)?;
++    lock_file(&mut holder, true, None)?;
++
++    let busy = lock_file(&mut contender, true, Some(Duration::ZERO)).unwrap_err();
++    assert_eq!(busy.kind(), ErrorKind::WouldBlock);
++
++    let start = Instant::now();
++    let err = lock_file(&mut contender, true, Some(Duration::from_millis(250))).unwrap_err();
++    assert_eq!(err.kind(), ErrorKind::Interrupted);
++    assert!(start.elapsed() >= Duration::from_millis(200));
++    println!("Contended lock interrupted after {:?}", start.elapsed());
++
++    drop(holder);
++    lock_file(&mut contender, true, Some(Duration::ZERO))
++}
+diff --git a/pbs-buildcfg/build.rs b/pbs-buildcfg/build.rs
+index 92da63690..5d7e9481b 100644
+--- a/pbs-buildcfg/build.rs
++++ b/pbs-buildcfg/build.rs
+@@ -21,6 +21,14 @@ fn main() {
+     {
+         Ok("x86_64") => "x86_64-linux-gnu",
+         Ok("aarch64") => "aarch64-linux-gnu",
++        Ok("arm")
++            if matches!(
++                env::var("TARGET").as_deref(),
++                Ok("armv7-unknown-linux-gnueabihf" | "arm-unknown-linux-gnueabihf")
++            ) =>
++        {
++            "arm-linux-gnueabihf"
++        }
+         Ok("riscv64") => "riscv64-linux-gnu",
+         Ok(arch) => {
+             panic!("Unsupported architecture: {arch}");
+diff --git a/pbs-client/src/pxar/create.rs b/pbs-client/src/pxar/create.rs
+index b1266b1fc..bbd68ec54 100644
+--- a/pbs-client/src/pxar/create.rs
++++ b/pbs-client/src/pxar/create.rs
+@@ -79,7 +79,7 @@ fn detect_fs_type(fd: RawFd) -> Result<i64, Errno> {
+     Errno::result(res)?;
+     let fs_stat = unsafe { fs_stat.assume_init() };
+ 
+-    Ok(fs_stat.f_type)
++    Ok(i64::from(fs_stat.f_type as u32))
+ }
+ 
+ fn strip_ascii_whitespace(line: &[u8]) -> &[u8] {
+diff --git a/pbs-client/src/pxar/metadata.rs b/pbs-client/src/pxar/metadata.rs
+index 89649ec3a..109d733b5 100644
+--- a/pbs-client/src/pxar/metadata.rs
++++ b/pbs-client/src/pxar/metadata.rs
+@@ -39,19 +39,12 @@ fn allow_notsupp_remember<E: SysError>(err: E, not_supp: &mut bool) -> Result<()
+ }
+ 
+ fn timestamp_to_update_timespec(mtime: &pxar::format::StatxTimestamp) -> [libc::timespec; 2] {
+-    // restore mtime
+-    const UTIME_OMIT: i64 = (1 << 30) - 2;
+-
+-    [
+-        libc::timespec {
+-            tv_sec: 0,
+-            tv_nsec: UTIME_OMIT,
+-        },
+-        libc::timespec {
+-            tv_sec: mtime.secs,
+-            tv_nsec: mtime.nanos as _,
+-        },
+-    ]
++    // Zero-initialize the libc padding, which is private on 32-bit time64.
++    let mut times: [libc::timespec; 2] = unsafe { std::mem::zeroed() };
++    times[0].tv_nsec = libc::UTIME_OMIT;
++    times[1].tv_sec = mtime.secs;
++    times[1].tv_nsec = mtime.nanos as _;
++    times
+ }
+ 
+ //
+diff --git a/pbs-config/src/acl.rs b/pbs-config/src/acl.rs
+index 584238cde..64d1ce4be 100644
+--- a/pbs-config/src/acl.rs
++++ b/pbs-config/src/acl.rs
+@@ -738,7 +738,8 @@ pub fn cached_config() -> Result<Arc<AclTree>, Error> {
+         let cache = CACHED_CONFIG.read().unwrap();
+         if let Some(ref config) = cache.data {
+             if let Some(stat) = stat {
+-                if stat.st_mtime == cache.last_mtime && stat.st_mtime_nsec == cache.last_mtime_nsec
++                if stat.st_mtime == cache.last_mtime
++                    && i64::from(stat.st_mtime_nsec) == cache.last_mtime_nsec
+                 {
+                     return Ok(config.clone());
+                 }
+@@ -754,7 +755,7 @@ pub fn cached_config() -> Result<Arc<AclTree>, Error> {
+     let mut cache = CACHED_CONFIG.write().unwrap();
+     if let Some(stat) = stat {
+         cache.last_mtime = stat.st_mtime;
+-        cache.last_mtime_nsec = stat.st_mtime_nsec;
++        cache.last_mtime_nsec = i64::from(stat.st_mtime_nsec);
+     }
+     cache.data = Some(config.clone());
+ 
+diff --git a/pbs-config/src/user.rs b/pbs-config/src/user.rs
+index cb2f6db01..11ae876da 100644
+--- a/pbs-config/src/user.rs
++++ b/pbs-config/src/user.rs
+@@ -98,7 +98,8 @@ pub fn cached_config() -> Result<Arc<SectionConfigData>, Error> {
+         let cache = CACHED_CONFIG.read().unwrap();
+         if let Some(ref config) = cache.data {
+             if let Some(stat) = stat {
+-                if stat.st_mtime == cache.last_mtime && stat.st_mtime_nsec == cache.last_mtime_nsec
++                if stat.st_mtime == cache.last_mtime
++                    && i64::from(stat.st_mtime_nsec) == cache.last_mtime_nsec
+                 {
+                     return Ok(config.clone());
+                 }
+@@ -114,7 +115,7 @@ pub fn cached_config() -> Result<Arc<SectionConfigData>, Error> {
+     let mut cache = CACHED_CONFIG.write().unwrap();
+     if let Some(stat) = stat {
+         cache.last_mtime = stat.st_mtime;
+-        cache.last_mtime_nsec = stat.st_mtime_nsec;
++        cache.last_mtime_nsec = i64::from(stat.st_mtime_nsec);
+     }
+     cache.data = Some(config.clone());
+ 
+diff --git a/pbs-datastore/src/chunk_store.rs b/pbs-datastore/src/chunk_store.rs
+index a3cc47d54..5bec2d466 100644
+--- a/pbs-datastore/src/chunk_store.rs
++++ b/pbs-datastore/src/chunk_store.rs
+@@ -255,18 +255,10 @@ impl ChunkStore {
+         // unwrap: only `None` in unit tests
+         assert!(self.locker.is_some());
+ 
+-        let times: [libc::timespec; 2] = [
+-            // access time -> update to now
+-            libc::timespec {
+-                tv_sec: 0,
+-                tv_nsec: libc::UTIME_NOW,
+-            },
+-            // modification time -> keep as is
+-            libc::timespec {
+-                tv_sec: 0,
+-                tv_nsec: libc::UTIME_OMIT,
+-            },
+-        ];
++        // Zero-initialize the libc padding, which is private on 32-bit time64.
++        let mut times: [libc::timespec; 2] = unsafe { std::mem::zeroed() };
++        times[0].tv_nsec = libc::UTIME_NOW;
++        times[1].tv_nsec = libc::UTIME_OMIT;
+ 
+         use nix::NixPath;
+ 
+diff --git a/pbs-datastore/src/fixed_index.rs b/pbs-datastore/src/fixed_index.rs
+index ee94eae9c..00014e92e 100644
+--- a/pbs-datastore/src/fixed_index.rs
++++ b/pbs-datastore/src/fixed_index.rs
+@@ -176,7 +176,7 @@ impl IndexFile for FixedIndexReader {
+             return None;
+         }
+ 
+-        let start = (pos * self.chunk_size) as u64;
++        let start = pos as u64 * self.chunk_size as u64;
+         let mut end = start + self.chunk_size as u64;
+ 
+         if end > self.size {
+@@ -825,7 +825,12 @@ mod tests {
+         assert_eq!(chunks.len(), reader.index_count());
+         for c in chunks {
+             assert_eq!(&c.digest, reader.index_digest(c.index).unwrap());
++            assert_eq!(
++                reader.chunk_info(c.index).unwrap().range,
++                c.end - u64::from(c.size)..c.end,
++            );
+         }
++        assert_eq!(reader.compute_csum().1, size);
+     }
+ 
+     fn compare_to_known_size_writer(file: &Path, size: u64, chunks: &[TestChunk]) {
+diff --git a/pbs-tape/src/blocked_writer.rs b/pbs-tape/src/blocked_writer.rs
+index d0f64473e..f1c1b5f67 100644
+--- a/pbs-tape/src/blocked_writer.rs
++++ b/pbs-tape/src/blocked_writer.rs
+@@ -13,7 +13,7 @@ pub struct BlockedWriter<W: BlockWrite> {
+     buffer_pos: usize,
+     seq_nr: u32,
+     logical_end_of_media: bool,
+-    bytes_written: usize,
++    bytes_written: u64,
+     wrote_eof: bool,
+ }
+ 
+@@ -86,7 +86,7 @@ impl<W: BlockWrite> BlockedWriter<W> {
+                 self.logical_end_of_media = true;
+             }
+             self.buffer_pos = 0;
+-            self.bytes_written += BlockHeader::SIZE;
++            self.bytes_written += BlockHeader::SIZE as u64;
+         } else {
+             self.buffer_pos += bytes;
+         }
+@@ -104,7 +104,7 @@ impl<W: BlockWrite> TapeWrite for BlockedWriter<W> {
+         Ok(self.logical_end_of_media)
+     }
+ 
+-    fn bytes_written(&self) -> usize {
++    fn bytes_written(&self) -> u64 {
+         self.bytes_written
+     }
+ 
+@@ -121,7 +121,7 @@ impl<W: BlockWrite> TapeWrite for BlockedWriter<W> {
+         self.buffer.set_size(self.buffer_pos);
+         self.buffer.set_seq_nr(self.seq_nr);
+         self.seq_nr += 1;
+-        self.bytes_written += BlockHeader::SIZE;
++        self.bytes_written += BlockHeader::SIZE as u64;
+         let leom = Self::write_block(&self.buffer, &mut self.writer)?;
+         self.write_eof()?;
+         Ok(leom)
+diff --git a/pbs-tape/src/tape_write.rs b/pbs-tape/src/tape_write.rs
+index 2808516d6..7be58bc88 100644
+--- a/pbs-tape/src/tape_write.rs
++++ b/pbs-tape/src/tape_write.rs
+@@ -17,7 +17,7 @@ pub trait TapeWrite {
+     fn write_all(&mut self, data: &[u8]) -> Result<bool, std::io::Error>;
+ 
+     /// Returns how many bytes (raw data on tape) have been written
+-    fn bytes_written(&self) -> usize;
++    fn bytes_written(&self) -> u64;
+ 
+     /// flush last block, write file end mark
+     ///
+diff --git a/src/api2/node/mod.rs b/src/api2/node/mod.rs
+index cc0155fec..b60795a55 100644
+--- a/src/api2/node/mod.rs
++++ b/src/api2/node/mod.rs
+@@ -155,7 +155,9 @@ async fn termproxy(
+                 .stdout(std::process::Stdio::piped())
+                 .stderr(std::process::Stdio::piped());
+ 
+-            let mut child = cmd.spawn().expect("error executing termproxy");
++            let mut child = cmd
++                .spawn()
++                .map_err(|err| format_err!("error executing termproxy: {err}"))?;
+ 
+             let stdout = child.stdout.take().expect("no child stdout handle");
+             let stderr = child.stderr.take().expect("no child stderr handle");
+diff --git a/src/api2/node/time.rs b/src/api2/node/time.rs
+index aea4f2c02..dd2030a70 100644
+--- a/src/api2/node/time.rs
++++ b/src/api2/node/time.rs
+@@ -77,7 +77,7 @@ fn timedatectl_set_timezone(timezone: &str) -> Result<(), Error> {
+ fn get_time(_param: Value) -> Result<Value, Error> {
+     let time = proxmox_time::epoch_i64();
+     let tm = proxmox_time::localtime(time)?;
+-    let offset = tm.tm_gmtoff;
++    let offset = i64::from(tm.tm_gmtoff);
+ 
+     let localtime = time + offset;
+ 
+diff --git a/src/bin/proxmox-backup-proxy.rs b/src/bin/proxmox-backup-proxy.rs
+index 72843f51a..c68218a9c 100644
+--- a/src/bin/proxmox-backup-proxy.rs
++++ b/src/bin/proxmox-backup-proxy.rs
+@@ -594,7 +594,7 @@ async fn schedule_datastore_garbage_collection() {
+             continue;
+         }
+ 
+-        let job = match Job::new(worker_type, &store) {
++        let job = match Job::try_new(worker_type, &store) {
+             Ok(job) => job,
+             Err(_) => continue, // could not get lock
+         };
+@@ -646,7 +646,7 @@ async fn schedule_datastore_prune_jobs() {
+         let worker_type = "prunejob";
+         let auth_id = Authid::root_auth_id().clone();
+         if check_schedule(worker_type, &job_config.schedule, &job_id) {
+-            let job = match Job::new(worker_type, &job_id) {
++            let job = match Job::try_new(worker_type, &job_id) {
+                 Ok(job) => job,
+                 Err(_) => continue, // could not get lock
+             };
+@@ -688,7 +688,7 @@ async fn schedule_datastore_sync_jobs() {
+ 
+         let worker_type = "syncjob";
+         if check_schedule(worker_type, &event_str, &job_id) {
+-            let job = match Job::new(worker_type, &job_id) {
++            let job = match Job::try_new(worker_type, &job_id) {
+                 Ok(job) => job,
+                 Err(_) => continue, // could not get lock
+             };
+@@ -725,7 +725,7 @@ async fn schedule_datastore_verify_jobs() {
+         let worker_type = "verificationjob";
+         let auth_id = Authid::root_auth_id().clone();
+         if check_schedule(worker_type, &event_str, &job_id) {
+-            let job = match Job::new(worker_type, &job_id) {
++            let job = match Job::try_new(worker_type, &job_id) {
+                 Ok(job) => job,
+                 Err(_) => continue, // could not get lock
+             };
+@@ -761,7 +761,7 @@ async fn schedule_tape_backup_jobs() {
+         let worker_type = "tape-backup-job";
+         let auth_id = Authid::root_auth_id().clone();
+         if check_schedule(worker_type, &event_str, &job_id) {
+-            let job = match Job::new(worker_type, &job_id) {
++            let job = match Job::try_new(worker_type, &job_id) {
+                 Ok(job) => job,
+                 Err(_) => continue, // could not get lock
+             };
+@@ -789,7 +789,7 @@ async fn schedule_task_log_rotate() {
+         }
+     }
+ 
+-    let mut job = match Job::new(worker_type, job_id) {
++    let mut job = match Job::try_new(worker_type, job_id) {
+         Ok(job) => job,
+         Err(_) => return, // could not get lock
+     };
+@@ -925,7 +925,7 @@ async fn schedule_notification_threshold_counter_reset() {
+ 
+         let worker_type = "notification-threshold-reset";
+         if check_schedule(worker_type, event_str, &store) {
+-            let mut job = match Job::new(worker_type, &store) {
++            let mut job = match Job::try_new(worker_type, &store) {
+                 Ok(job) => job,
+                 Err(_) => continue, // could not get lock
+             };
+diff --git a/src/config/mod.rs b/src/config/mod.rs
+index 98683186e..506d556da 100644
+--- a/src/config/mod.rs
++++ b/src/config/mod.rs
+@@ -101,7 +101,11 @@ pub fn update_self_signed_cert(force: bool) -> Result<(), Error> {
+ 
+     let today = openssl::asn1::Asn1Time::days_from_now(0)?;
+     x509.set_not_before(&today)?;
+-    let expire = openssl::asn1::Asn1Time::days_from_now(365 * 1000)?;
++    // OpenSSL's relative offset is a C long and cannot hold this duration on 32-bit.
++    const CERT_VALIDITY_SECONDS: i64 = 365 * 1000 * 24 * 60 * 60;
++    let expiration = proxmox_time::epoch_i64() + CERT_VALIDITY_SECONDS;
++    let expiration = proxmox_time::strftime_utc("%Y%m%d%H%M%SZ", expiration)?;
++    let expire = openssl::asn1::Asn1Time::from_str_x509(&expiration)?;
+     x509.set_not_after(&expire)?;
+ 
+     let nodename = proxmox_sys::nodename();
+diff --git a/src/server/jobstate.rs b/src/server/jobstate.rs
+index 7add06779..ec3da38d4 100644
+--- a/src/server/jobstate.rs
++++ b/src/server/jobstate.rs
+@@ -38,6 +38,7 @@
+ //!
+ //! ```
+ use std::path::{Path, PathBuf};
++use std::time::Duration;
+ 
+ use anyhow::{Error, bail, format_err};
+ use serde::{Deserialize, Serialize};
+@@ -105,19 +106,19 @@ fn get_path(jobtype: &str, jobname: &str) -> PathBuf {
+     path
+ }
+ 
+-fn get_lock<P>(path: P) -> Result<BackupLockGuard, Error>
++fn get_lock<P>(path: P, timeout: Option<Duration>) -> Result<BackupLockGuard, Error>
+ where
+     P: AsRef<Path>,
+ {
+     let mut path = path.as_ref().to_path_buf();
+     path.set_extension("lck");
+-    open_backup_lockfile(&path, None, true)
++    open_backup_lockfile(&path, timeout, true)
+ }
+ 
+ /// Removes the statefile of a job, this is useful if we delete a job
+ pub fn remove_state_file(jobtype: &str, jobname: &str) -> Result<(), Error> {
+     let mut path = get_path(jobtype, jobname);
+-    let _lock = get_lock(&path)?;
++    let _lock = get_lock(&path, None)?;
+     if let Err(err) = std::fs::remove_file(&path) {
+         if err.kind() != std::io::ErrorKind::NotFound {
+             bail!("cannot remove statefile for {jobtype} - {jobname}: {err}");
+@@ -263,9 +264,16 @@ impl Job {
+     /// This does not load the state from the file, to do that,
+     /// 'load' must be called
+     pub fn new(jobtype: &str, jobname: &str) -> Result<Self, Error> {
+-        let path = get_path(jobtype, jobname);
++        Self::with_timeout(jobtype, jobname, None)
++    }
++
++    /// The scheduler must leave the executor free to complete an active job.
++    pub fn try_new(jobtype: &str, jobname: &str) -> Result<Self, Error> {
++        Self::with_timeout(jobtype, jobname, Some(Duration::ZERO))
++    }
+ 
+-        let _lock = get_lock(path)?;
++    fn with_timeout(jobtype: &str, jobname: &str, timeout: Option<Duration>) -> Result<Self, Error> {
++        let _lock = get_lock(get_path(jobtype, jobname), timeout)?;
+ 
+         Ok(Self {
+             jobtype: jobtype.to_string(),
+diff --git a/src/server/pull.rs b/src/server/pull.rs
+index 763fdb5d3..ba46ac773 100644
+--- a/src/server/pull.rs
++++ b/src/server/pull.rs
+@@ -216,7 +216,7 @@ async fn pull_index_chunks<I: IndexFile>(
+ 
+     let verify_and_write_channel = verify_pool.channel();
+ 
+-    let bytes = Arc::new(AtomicUsize::new(0));
++    let bytes = Arc::new(AtomicU64::new(0));
+     let offset = Arc::new(AtomicU64::new(0));
+     let chunk_count = Arc::new(AtomicUsize::new(0));
+ 
+@@ -342,7 +342,7 @@ async fn pull_index_chunks<I: IndexFile>(
+                     (chunk, info.digest, info.size())
+                 }
+             };
+-            let raw_size = chunk.raw_size() as usize;
++            let raw_size = chunk.raw_size();
+ 
+             // decode, verify and write in a separate threads to maximize throughput
+             proxmox_async::runtime::block_in_place(|| {
+diff --git a/src/server/push.rs b/src/server/push.rs
+index c1f8b4e13..0b161bc73 100644
+--- a/src/server/push.rs
++++ b/src/server/push.rs
+@@ -1318,7 +1318,7 @@ pub(crate) async fn push_snapshot(
+                         .with_context(|| archive_prefix.clone())?;
+                     stats.add(SyncStats {
+                         chunk_count: backup_stats.chunk_count as usize,
+-                        bytes: backup_stats.size as usize,
++                        bytes: backup_stats.size,
+                         elapsed: backup_stats.duration,
+                         removed: None,
+                     });
+@@ -1364,7 +1364,7 @@ pub(crate) async fn push_snapshot(
+                         .await?;
+                     stats.add(SyncStats {
+                         chunk_count: upload_stats.chunk_count as usize,
+-                        bytes: upload_stats.size as usize,
++                        bytes: upload_stats.size,
+                         elapsed: upload_stats.duration,
+                         removed: None,
+                     });
+@@ -1412,7 +1412,7 @@ pub(crate) async fn push_snapshot(
+                         .await?;
+                     stats.add(SyncStats {
+                         chunk_count: upload_stats.chunk_count as usize,
+-                        bytes: upload_stats.size as usize,
++                        bytes: upload_stats.size,
+                         elapsed: upload_stats.duration,
+                         removed: None,
+                     });
+@@ -1483,7 +1483,7 @@ pub(crate) async fn push_snapshot(
+ 
+     stats.add(SyncStats {
+         chunk_count: backup_stats.chunk_count as usize,
+-        bytes: backup_stats.size as usize,
++        bytes: backup_stats.size,
+         elapsed: backup_stats.duration,
+         removed: None,
+     });
+diff --git a/src/server/sync.rs b/src/server/sync.rs
+index 67d02a6a1..f4a921fe1 100644
+--- a/src/server/sync.rs
++++ b/src/server/sync.rs
+@@ -62,7 +62,7 @@ impl RemovedVanishedStats {
+ #[derive(Default)]
+ pub(crate) struct SyncStats {
+     pub(crate) chunk_count: usize,
+-    pub(crate) bytes: usize,
++    pub(crate) bytes: u64,
+     pub(crate) elapsed: Duration,
+     pub(crate) removed: Option<RemovedVanishedStats>,
+ }
+diff --git a/src/tape/file_formats/chunk_archive.rs b/src/tape/file_formats/chunk_archive.rs
+index 4009e9fcc..3bdb4fb9c 100644
+--- a/src/tape/file_formats/chunk_archive.rs
++++ b/src/tape/file_formats/chunk_archive.rs
+@@ -23,7 +23,7 @@ use crate::tape::file_formats::{
+ /// `| MediaContentHeader | ( ChunkArchiveEntryHeader | DataBlob )* |`
+ pub struct ChunkArchiveWriter<'a> {
+     writer: Option<Box<dyn TapeWrite + 'a>>,
+-    bytes_written: usize, // does not include bytes from current writer
++    bytes_written: u64, // does not include bytes from current writer
+     close_on_leom: bool,
+ }
+ 
+@@ -56,7 +56,7 @@ impl<'a> ChunkArchiveWriter<'a> {
+     }
+ 
+     /// Returns the number of bytes written so far.
+-    pub fn bytes_written(&self) -> usize {
++    pub fn bytes_written(&self) -> u64 {
+         match self.writer {
+             Some(ref writer) => writer.bytes_written(),
+             None => self.bytes_written, // finalize sets this
+diff --git a/src/tape/file_formats/multi_volume_writer.rs b/src/tape/file_formats/multi_volume_writer.rs
+index 20fb31951..108e729d1 100644
+--- a/src/tape/file_formats/multi_volume_writer.rs
++++ b/src/tape/file_formats/multi_volume_writer.rs
+@@ -15,7 +15,7 @@ pub struct MultiVolumeWriter<'a> {
+     wrote_header: bool,
+     header: MediaContentHeader,
+     header_data: Vec<u8>,
+-    bytes_written: usize, // does not include bytes from current writer
++    bytes_written: u64, // does not include bytes from current writer
+ }
+ 
+ impl<'a> MultiVolumeWriter<'a> {
+@@ -96,7 +96,7 @@ impl TapeWrite for MultiVolumeWriter<'_> {
+         Ok(false)
+     }
+ 
+-    fn bytes_written(&self) -> usize {
++    fn bytes_written(&self) -> u64 {
+         let mut bytes_written = self.bytes_written;
+         if let Some(ref writer) = self.writer {
+             bytes_written += writer.bytes_written();
+diff --git a/src/tape/mod.rs b/src/tape/mod.rs
+index c1f04595f..db67cab28 100644
+--- a/src/tape/mod.rs
++++ b/src/tape/mod.rs
+@@ -50,10 +50,10 @@ pub const CHANGER_STATE_DIR: &str = concat!(PROXMOX_BACKUP_RUN_DIR_M!(), "/chang
+ /// We limit chunk archive size, so that we can faster restore a
+ /// specific chunk (The catalog only store file numbers, so we
+ /// need to read the whole archive to restore a single chunk)
+-pub const MAX_CHUNK_ARCHIVE_SIZE: usize = 4 * 1024 * 1024 * 1024; // 4GB for now
++pub const MAX_CHUNK_ARCHIVE_SIZE: u64 = 4 * 1024 * 1024 * 1024; // 4GB for now
+ 
+ /// To improve performance, we need to avoid tape drive buffer flush.
+-pub const COMMIT_BLOCK_SIZE: usize = 128 * 1024 * 1024 * 1024; // 128 GiB
++pub const COMMIT_BLOCK_SIZE: u64 = 128 * 1024 * 1024 * 1024; // 128 GiB
+ 
+ /// Create tape status dir with correct permission
+ pub fn create_tape_status_dir() -> Result<(), Error> {
+diff --git a/src/tape/pool_writer/mod.rs b/src/tape/pool_writer/mod.rs
+index 47d52a0aa..d1190d7be 100644
+--- a/src/tape/pool_writer/mod.rs
++++ b/src/tape/pool_writer/mod.rs
+@@ -44,7 +44,7 @@ struct PoolWriterState {
+     // tell if we already moved to EOM
+     at_eom: bool,
+     // bytes written after the last tape flush/sync and catalog commit
+-    bytes_written_after_sync: usize,
++    bytes_written_after_sync: u64,
+ }
+ 
+ /// Helper to manage a backup job, writing several tapes of a pool
+@@ -455,7 +455,7 @@ impl PoolWriter {
+     pub fn append_snapshot_archive(
+         &mut self,
+         snapshot_reader: &SnapshotReader,
+-    ) -> Result<(bool, usize), Error> {
++    ) -> Result<(bool, u64), Error> {
+         let status = match self.status {
+             Some(ref mut status) => status,
+             None => bail!("PoolWriter - no media loaded"),
+@@ -501,7 +501,7 @@ impl PoolWriter {
+         worker: &WorkerTask,
+         chunk_iter: &mut std::iter::Peekable<NewChunksIterator>,
+         store: &str,
+-    ) -> Result<(bool, usize), Error> {
++    ) -> Result<(bool, u64), Error> {
+         let status = match self.status {
+             Some(ref mut status) => status,
+             None => bail!("PoolWriter - no media loaded"),
+@@ -572,8 +572,8 @@ fn write_chunk_archive<'a>(
+     writer: Box<dyn 'a + TapeWrite>,
+     chunk_iter: &mut std::iter::Peekable<NewChunksIterator>,
+     store: &str,
+-    max_size: usize,
+-) -> Result<(Vec<[u8; 32]>, Uuid, bool, usize), Error> {
++    max_size: u64,
++) -> Result<(Vec<[u8; 32]>, Uuid, bool, u64), Error> {
+     let (mut writer, content_uuid) = ChunkArchiveWriter::new(writer, store, true)?;
+ 
+     // we want to get the chunk list in correct order

@@ -1,0 +1,5 @@
+--- a/src/time.rs
++++ b/src/time.rs
+@@ -68 +68 @@
+-    Some(proxmox_time::localtime(epoch).ok()?.tm_gmtoff)
++    Some(i64::from(proxmox_time::localtime(epoch).ok()?.tm_gmtoff))

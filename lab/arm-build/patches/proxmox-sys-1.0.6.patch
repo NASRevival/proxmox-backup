@@ -1,0 +1,74 @@
+--- a/src/crypt.rs
++++ b/src/crypt.rs
+@@ -115 +115 @@
+-            count,
++            count.try_into()?,
+--- a/src/fs/mod.rs
++++ b/src/fs/mod.rs
+@@ -173 +173 @@
+-        fs_type: stat.f_type,
++        fs_type: i64::from(stat.f_type as u32),
+--- a/src/linux/timer.rs
++++ b/src/linux/timer.rs
+@@ -103,10 +103,7 @@
+-    match v {
+-        None => libc::timespec {
+-            tv_sec: 0,
+-            tv_nsec: 0,
+-        },
+-        Some(value) => libc::timespec {
+-            tv_sec: value.as_secs() as i64,
+-            tv_nsec: value.subsec_nanos() as i64,
+-        },
+-    }
++    // On 32-bit glibc with time64, libc::timespec has private padding.
++    let mut ts: libc::timespec = unsafe { std::mem::zeroed() };
++    if let Some(value) = v {
++        ts.tv_sec = value.as_secs() as libc::time_t;
++        ts.tv_nsec = value.subsec_nanos() as _;
++    }
++    ts
+--- a/src/linux/timer.rs
++++ b/src/linux/timer.rs
+@@ -76,6 +75,0 @@
+-    fn timer_settime(
+-        timerid: TimerT,
+-        flags: c_int,
+-        new_value: *const libc::itimerspec,
+-        old_value: *mut libc::itimerspec,
+-    ) -> c_int;
+@@ -205 +199,4 @@
+-        let rc = unsafe { timer_settime(self.timer, 0, &newspec, &mut *oldspec.as_mut_ptr()) };
++        // libc selects __timer_settime64 when time_t is 64-bit on armhf.
++        let rc = unsafe {
++            libc::timer_settime(self.timer.cast(), 0, &newspec, oldspec.as_mut_ptr())
++        };
+--- a/src/linux/procfs/mod.rs
++++ b/src/linux/procfs/mod.rs
+@@ -23,4 +23,2 @@
+-    unsafe extern "C" {
+-        fn sysconf(name: i32) -> i64;
+-    }
+-    unsafe { sysconf(name) }
++    // sysconf returns C long, which is 32 bits on armhf.
++    unsafe { libc::sysconf(name) as i64 }
+@@ -249,3 +246,0 @@
+-        let delta_seconds =
+-            (update_duration.as_secs() as f64) * *CLOCK_TICKS * (stat.cpu_count as f64);
+-
+@@ -258,2 +253,7 @@
+-        let delta_total = stat.total - prev_stat.total;
+-        let delta_idle = stat.idle - prev_stat.idle;
++        let delta_total = stat.total.saturating_sub(prev_stat.total);
++        if delta_total == 0 {
++            stat.cpu = prev_stat.cpu;
++            stat.iowait_percent = prev_stat.iowait_percent;
++            return Ok(stat);
++        }
++        let delta_idle = stat.idle.saturating_sub(prev_stat.idle).min(delta_total);
+@@ -264,2 +264,3 @@
+-            let delta_iowait = ((stat.iowait - prev_stat.iowait) as f64).min(delta_seconds);
+-            stat.iowait_percent = delta_iowait / delta_seconds;
++            // Compare counters from the same sample, including partial seconds.
++            let delta_iowait = stat.iowait.saturating_sub(prev_stat.iowait).min(delta_total);
++            stat.iowait_percent = delta_iowait as f64 / delta_total as f64;
