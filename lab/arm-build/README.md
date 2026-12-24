@@ -24,18 +24,25 @@ CONFIG_ARM32=1 lab/arm-build/configure build/arm32
 CONFIG_DS213J=1 lab/arm-build/configure build/ds213j
 ```
 
-In a standalone release tree the wrapper fetches the pinned upstream commit.
-Set PBS_SOURCE to an absolute local Git repository to work offline.
+For a native toolchain with the matching Debian Rust sources, Rust target,
+ARM linker and development packages installed, use the configured tree
+and run lab/arm-build/cargo. Alternatively, from the Git checkout run
+`make CONFIG_ARM32=1` or `make CONFIG_DS213J=1`. The latter two commands
+export the current commit into a temporary directory and retain binaries
+under target/profile-*. With no options, make uses the upstream rules.
+
+For Docker, clone [backup-builder](https://github.com/NASRevival/backup-builder)
+beside this checkout. From the root of this Git checkout run
 
 ```bash
-cd build/ds213j    # or build/native or build/arm32
-profile=$(head -1 lab/profile)
-stage=amd64
-if [ "$profile" != amd64 ]; then stage=cross; fi
-docker build --target "$stage" -t "pbs-build:$profile" -f lab/arm-build/Dockerfile .
-lab/arm-build/cargo
-lab/arm-build/cargo test --release -p pbs-datastore --lib fixed_index::tests::test_grow_to_multiples_of_chunk_size
+../backup-builder/build build/ds213j
+../backup-builder/build build/ds213j test --release -p pbs-datastore --lib fixed_index::tests::test_grow_to_multiples_of_chunk_size
 ```
+
+The runner delegates to lab/arm-build/cargo in the configured tree.
+The remaining cargo examples below assume that tree and a prepared
+toolchain. For Docker, replace lab/arm-build/cargo with the path to the
+backup-builder/build runner followed by the configured directory.
 
 The wrapper uses the configured target and supplies the offline flag.
 Executables are in target/arm-lab/<target>/release. To run the regression
