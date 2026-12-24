@@ -36,6 +36,12 @@ The PBS verification job read approximately 2.52 TiB in 79 h 43 min
 (**9.22 MiB/s** over the full job). It completed with no reported
 verification errors and skipped one locked snapshot.
 
+For the 775 verification entries that ran entirely outside sync jobs,
+PBS read **9.06 MiB/s** and processed **14.09 MiB/s** of decoded data
+(14.77 MB/s). These rates use summed durations over the same subset.
+A separate interrupted Btrfs RAID1 scrub reported about 58 MiB/s per
+drive. It checks filesystem integrity independently of PBS verification.
+
 See the `DS213j measurements <https://github.com/NASRevival/ds213j#messwerte-auf-der-ds213j>`_
 for the individual runs and method. The upstream section on large chunk
 sizes below models disk access, not end-to-end backup throughput.
