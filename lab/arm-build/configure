@@ -19,17 +19,11 @@ case "$arm:$board" in
 esac
 out=$(realpath -m "${1:-$repo/target/configured/$profile}")
 [[ ! -e $out && ! -L $out ]] || { echo "Choose a new directory: $out" >&2; exit 1; }
-rev=bce28e9fd61111e422ce8c78da06405db5b387b1
 mkdir -p "$(dirname "$out")"
 tmp=$(mktemp -d "$out.tmp.XXXXXXXX")
 trap 'rm -rf "$tmp"' EXIT
-if [[ -f $repo/pbs-buildcfg/build.rs ]]; then
-    source=$repo
-    rev=$(git -C "$repo" rev-parse HEAD)
-else
-    source=$tmp/upstream
-    git clone --no-checkout "${PBS_SOURCE:-https://git.proxmox.com/git/proxmox-backup.git}" "$source"
-fi
+rev=$(git -C "$repo" rev-parse HEAD)
+source=$repo
 mkdir "$tmp/tree"
 git -C "$source" archive "$rev" -- . ':!lab' | tar xf - -C "$tmp/tree"
 cd "$tmp/tree"
