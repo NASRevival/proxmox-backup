@@ -1,3 +1,34 @@
+Experimental ARM32 builds for Proxmox Backup Server
+**************************************************
+
+This community fork adds opt-in armhf support and a Synology DS213j
+profile to the PBS 4.2.15-1 source tree. Normal builds retain the upstream
+code. It is an experimental port, not an official Proxmox release.
+The reference version is pinned for reproducibility and does not include
+later upstream fixes.
+
+From a Git checkout, choose one of the following commands::
+
+    lab/arm-build/configure build/native
+    CONFIG_ARM32=1 lab/arm-build/configure build/arm32
+    CONFIG_DS213J=1 lab/arm-build/configure build/ds213j
+
+See the `Docker build instructions and hardware measurements <lab/arm-build/README.md>`_
+for the next steps. The DS213j option enables armhf and the board-specific
+CPU flags. The default profile applies neither patch. Run
+``lab/arm-build/test-profiles`` to check the source selection.
+
+The native API, proxy and manager were linked on x86-64. Both ARM
+profiles passed Cargo check with the pinned sources. The DS213j build was
+also used in a separate hardware project. This repository provides
+sources and build recipes only. It does not contain a NAS installer,
+firmware dumps, backup data or preconfigured accounts.
+
+The `upstream development repository <https://git.proxmox.com/?p=proxmox-backup.git>`_
+is maintained by Proxmox. See their
+`contribution guide <https://github.com/proxmox#how-to-contribute>`_
+before submitting changes upstream.
+
 
 Build & Release Notes
 *********************
