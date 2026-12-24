@@ -1,0 +1,46 @@
+#!/bin/bash
+# Export a fresh build tree without modifying the checkout.
+set -euo pipefail
+here=$(cd "$(dirname "$0")" && pwd)
+repo=$(realpath "$here/../..")
+board=${CONFIG_DS213J:-0}
+case ${CARGO_BUILD_TARGET:-} in
+    '') arm=${CONFIG_ARM32:-$board} ;;
+    x86_64-unknown-linux-gnu) arm=0 ;;
+    arm-unknown-linux-gnueabihf) arm=1 ;;
+    *) echo "Unsupported Docker target: $CARGO_BUILD_TARGET" >&2; exit 2 ;;
+esac
+[[ ${CONFIG_ARM32:-$arm} == "$arm" ]] || { echo 'Conflicting architecture options' >&2; exit 2; }
+case "$arm:$board" in
+    0:0) profile=amd64; target=x86_64-unknown-linux-gnu ;;
+    1:0) profile=arm32; target=arm-unknown-linux-gnueabihf ;;
+    1:1) profile=ds213j; target=arm-unknown-linux-gnueabihf ;;
+    *) echo 'Use 0 or 1. CONFIG_DS213J=1 requires CONFIG_ARM32=1.' >&2; exit 2 ;;
+esac
+out=$(realpath -m "${1:-$repo/target/configured/$profile}")
+[[ ! -e $out && ! -L $out ]] || { echo "Choose a new directory: $out" >&2; exit 1; }
+rev=bce28e9fd61111e422ce8c78da06405db5b387b1
+mkdir -p "$(dirname "$out")"
+tmp=$(mktemp -d "$out.tmp.XXXXXXXX")
+trap 'rm -rf "$tmp"' EXIT
+if [[ -f $repo/pbs-buildcfg/build.rs ]]; then
+    source=$repo
+    rev=$(git -C "$repo" rev-parse HEAD)
+else
+    source=$tmp/upstream
+    git clone --no-checkout "${PBS_SOURCE:-https://git.proxmox.com/git/proxmox-backup.git}" "$source"
+fi
+mkdir "$tmp/tree"
+git -C "$source" archive "$rev" -- . ':!lab' | tar xf - -C "$tmp/tree"
+cd "$tmp/tree"
+# Prevent git apply from treating this export as a subdirectory of the outer repo.
+export GIT_CEILING_DIRECTORIES="$tmp"
+if [[ $arm == 1 ]]; then git apply "$here/arm32.patch"; fi
+if [[ $board == 1 ]]; then git apply "$here/ds213j.patch"; fi
+if [[ $arm == 1 ]]; then grep -q 'arm-linux-gnueabihf' pbs-buildcfg/build.rs; fi
+if [[ $board == 1 ]]; then test -f examples/verified-pull-speed.rs; fi
+mkdir -p lab
+cp -a "$here" lab/arm-build
+printf '%s\n' "$profile" "$target" "$rev" > lab/profile
+mv -T "$tmp/tree" "$out"
+printf 'Configured %s (%s) in %s\n' "$profile" "$target" "$out"

@@ -1,0 +1,37 @@
+#!/bin/bash
+# Run in a configured tree on an x86-64 Docker host.
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+mapfile -t selection < lab/profile
+profile=${selection[0]}
+target=${selection[1]}
+image=${PBS_IMAGE:-pbs-build:$profile}
+opts=(-e "REPOID=${selection[2]}" -e CARGO_TARGET_DIR=/target)
+case "$profile" in
+    amd64) [[ $target == x86_64-unknown-linux-gnu ]] ;;
+    arm32|ds213j)
+        [[ $target == arm-unknown-linux-gnueabihf ]]
+        flags=''
+        if [[ $profile == ds213j ]]; then
+            flags='-C target-cpu=cortex-a9 -C target-feature=+v7,+vfp3d16,-neon,-d32 -C target-feature=-fp16 -C target-feature=+thumb-mode,+hwdiv,-hwdiv-arm'
+        fi
+        opts+=(-e "CARGO_TARGET_ARM_UNKNOWN_LINUX_GNUEABIHF_RUSTFLAGS=$flags"
+               -e CARGO_TARGET_ARM_UNKNOWN_LINUX_GNUEABIHF_LINKER=arm-linux-gnueabihf-gcc
+               -e 'CARGO_TARGET_ARM_UNKNOWN_LINUX_GNUEABIHF_RUNNER=qemu-arm -cpu cortex-a15,neon=off,vfp-d32=off -E LD_LIBRARY_PATH=/usr/lib/arm-linux-gnueabihf -L /usr/arm-linux-gnueabihf'
+               -e CARGO_PROFILE_RELEASE_OPT_LEVEL=3 -e CARGO_PROFILE_RELEASE_DEBUG=0 -e CARGO_PROFILE_RELEASE_LTO=false) ;;
+    *) exit 2 ;;
+esac
+mkdir -p target/arm-lab
+src=$PWD
+if [[ ${1:-} == termproxy ]]; then
+    shift
+    src=$PWD/target/pve-xtermjs/termproxy
+    test -f "$src/Cargo.toml"
+    opts+=(-v "$PWD/.cargo:/src/.cargo:ro" --entrypoint cargo)
+fi
+if [[ $# == 0 ]]; then
+    set -- build --release -p proxmox-backup --bin proxmox-backup-api --bin proxmox-backup-proxy --bin proxmox-backup-manager
+fi
+exec docker run --rm --network none --user "$(id -u):$(id -g)" \
+    -v "$src:/src" -v "$PWD/target/arm-lab:/target" "${opts[@]}" "$image" \
+    "$@" --offline --target "$target"

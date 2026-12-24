@@ -1,0 +1,181 @@
+diff --git a/examples/verified-pull-speed.rs b/examples/verified-pull-speed.rs
+new file mode 100644
+index 000000000..33ac0c97e
+--- /dev/null
++++ b/examples/verified-pull-speed.rs
+@@ -0,0 +1,74 @@
++// Measure the download and integrity checks for a repeatable set of existing chunks.
++use std::collections::{HashMap, HashSet};
++use std::time::Instant;
++
++use anyhow::{Error, bail, ensure};
++use futures::{StreamExt, TryStreamExt, stream};
++
++use pbs_api_types::{BackupArchiveName, BackupDir, BackupNamespace, CryptMode, Remote};
++use pbs_client::{BackupReader, RemoteChunkReader};
++use pbs_datastore::index::IndexFile;
++use proxmox_backup::api2::config::remote::remote_client_config;
++
++#[tokio::main(flavor = "multi_thread", worker_threads = 2)]
++async fn main() -> Result<(), Error> {
++    let args: Vec<_> = std::env::args().skip(1).collect();
++    let [remote_name, store, snapshot, archive] = args.as_slice() else {
++        bail!("usage: verified-pull-speed REMOTE STORE SNAPSHOT ARCHIVE.didx");
++    };
++
++    let (config, _) = pbs_config::remote::config()?;
++    let remote: Remote = config.lookup("remote", remote_name)?;
++    let client = remote_client_config(&remote, None)?;
++    let snapshot: BackupDir = snapshot.parse()?;
++    let name: BackupArchiveName = archive.as_str().try_into()?;
++    let reader = BackupReader::start(
++        &client,
++        None,
++        store,
++        &BackupNamespace::root(),
++        &snapshot,
++        false,
++    )
++    .await?;
++    let (manifest, _) = reader.download_manifest(true).await?;
++    let index = reader.download_dynamic_index(&manifest, &name).await?;
++    let mode = manifest.lookup_file_info(&name)?.chunk_crypt_mode();
++    ensure!(
++        mode == CryptMode::None,
++        "an unencrypted archive is required"
++    );
++
++    let reader = RemoteChunkReader::new(reader, None, mode, HashMap::new());
++    let mut seen = HashSet::new();
++    let chunks: Vec<_> = (0..index.index_count())
++        .filter_map(|i| index.chunk_info(i))
++        .filter(|chunk| seen.insert(chunk.digest))
++        .take(20)
++        .collect();
++    ensure!(
++        chunks.len() == 20,
++        "archive has fewer than 20 distinct chunks"
++    );
++    let start = Instant::now();
++    let sizes: Vec<_> = stream::iter(chunks)
++        .map(|chunk| {
++            let reader = &reader;
++            async move {
++                let blob = reader.read_raw_chunk(&chunk.digest).await?;
++                blob.verify_unencrypted(chunk.size() as usize, &chunk.digest)?;
++                Ok::<_, Error>(blob.raw_size())
++            }
++        })
++        .buffer_unordered(4)
++        .try_collect()
++        .await?;
++
++    let bytes: u64 = sizes.iter().sum();
++    let seconds = start.elapsed().as_secs_f64();
++    println!(
++        "{bytes} encoded bytes in {seconds:.3} s ({:.3} MiB/s)",
++        bytes as f64 / 1048576.0 / seconds
++    );
++    Ok(())
++}
+diff --git a/pbs-client/src/http_client.rs b/pbs-client/src/http_client.rs
+index dc7c81c38..c5bd4d657 100644
+--- a/pbs-client/src/http_client.rs
++++ b/pbs-client/src/http_client.rs
+@@ -126,6 +126,7 @@ pub struct AuthInfo {
+ }
+ 
+ pub struct HttpClientOptions {
++    tls13_ciphersuites: Option<String>,
+     prefix: Option<String>,
+     password: Option<String>,
+     fingerprint: Option<String>,
+@@ -173,6 +174,12 @@ impl HttpClientOptions {
+         self
+     }
+ 
++    /// Override TLS 1.3 suite preferences for this outgoing client.
++    pub fn tls13_ciphersuites(mut self, suites: String) -> Self {
++        self.tls13_ciphersuites = Some(suites);
++        self
++    }
++
+     pub fn interactive(mut self, interactive: bool) -> Self {
+         self.interactive = interactive;
+         self
+@@ -214,6 +221,7 @@ impl Default for HttpClientOptions {
+             ticket_cache: false,
+             fingerprint_cache: false,
+             verify_cert: true,
++            tls13_ciphersuites: None,
+             limit: RateLimitConfig::default(), // unlimited
+             proxy: None,
+         }
+@@ -419,6 +427,10 @@ impl HttpClient {
+ 
+         let mut ssl_connector_builder = SslConnector::builder(SslMethod::tls()).unwrap();
+ 
++        if let Some(suites) = &options.tls13_ciphersuites {
++            ssl_connector_builder.set_ciphersuites(suites)?;
++        }
++
+         if options.verify_cert {
+             let server = server.to_string();
+             let verified_fingerprint = verified_fingerprint.clone();
+diff --git a/pbs-client/src/remote_chunk_reader.rs b/pbs-client/src/remote_chunk_reader.rs
+index f9c48a147..9888a161f 100644
+--- a/pbs-client/src/remote_chunk_reader.rs
++++ b/pbs-client/src/remote_chunk_reader.rs
+@@ -51,7 +51,7 @@ impl RemoteChunkReader {
+ 
+         self.client.download_chunk(digest, &mut chunk_data).await?;
+ 
+-        let chunk = DataBlob::load_from_reader(&mut &chunk_data[..])
++        let chunk = DataBlob::from_raw_with_crc_check(chunk_data)
+             .map_err(|err| format_err!("Failed to parse chunk {} - {err}", hex::encode(digest)))?;
+ 
+         match self.crypt_mode {
+diff --git a/pbs-datastore/src/data_blob.rs b/pbs-datastore/src/data_blob.rs
+index 210c1fa85..4c0c2b788 100644
+--- a/pbs-datastore/src/data_blob.rs
++++ b/pbs-datastore/src/data_blob.rs
+@@ -250,7 +250,7 @@ impl DataBlob {
+     }
+ 
+     /// Generates a data blob from raw input data and checks for matching CRC in header
+-    fn from_raw_with_crc_check(raw_data: Vec<u8>) -> Result<Self, Error> {
++    pub fn from_raw_with_crc_check(raw_data: Vec<u8>) -> Result<Self, Error> {
+         let blob = Self::from_raw(raw_data)?;
+         blob.verify_crc()?;
+         Ok(blob)
+@@ -592,6 +592,15 @@ mod test {
+         data
+     }
+ 
++    #[test]
++    fn owned_chunk_rejects_bad_crc() {
++        let data = build_test_data();
++        let blob = super::DataBlob::encode(&data, None, false).unwrap();
++        let mut raw = blob.raw_data().to_vec();
++        *raw.last_mut().unwrap() ^= 1;
++        assert!(super::DataBlob::from_raw_with_crc_check(raw).is_err());
++    }
++
+     #[test]
+     fn unencrypted_uncompressed() {
+         let data = build_test_data();
+diff --git a/src/api2/config/remote.rs b/src/api2/config/remote.rs
+index 06307b492..2a9f9b294 100644
+--- a/src/api2/config/remote.rs
++++ b/src/api2/config/remote.rs
+@@ -310,6 +310,10 @@ pub fn remote_client_config(
+         remote.config.fingerprint.clone(),
+     );
+ 
++    if let Ok(suites) = std::env::var("PBS_REMOTE_TLS13_CIPHERSUITES") {
++        options = options.tls13_ciphersuites(suites);
++    }
++
+     if let Some(limit) = limit {
+         options = options.rate_limit(limit);
+     }
