@@ -24,6 +24,22 @@ also used in a separate hardware project. This repository provides
 sources and build recipes only. It does not contain a NAS installer,
 firmware dumps, backup data or preconfigured accounts.
 
+Measured on a Synology DS213j
+=============================
+
+On a single-core Armada 370 with 512 MiB RAM, PBS reported **5.65 MiB/s**
+for a 229.39 GiB pull from another PBS server. Two smaller pulls that
+overlapped verification averaged **2.52 and 2.05 MiB/s**. The workloads
+differed, so these runs do not isolate the cost of verification.
+
+The PBS verification job read approximately 2.52 TiB in 79 h 43 min
+(**9.22 MiB/s** over the full job). It completed with no reported
+verification errors and skipped one locked snapshot.
+
+See the `DS213j measurements <https://github.com/NASRevival/ds213j#messwerte-auf-der-ds213j>`_
+for the individual runs and method. The upstream section on large chunk
+sizes below models disk access, not end-to-end backup throughput.
+
 The `upstream development repository <https://git.proxmox.com/?p=proxmox-backup.git>`_
 is maintained by Proxmox. See their
 `contribution guide <https://github.com/proxmox#how-to-contribute>`_
@@ -121,6 +137,10 @@ Here are some random thought about the software design (unless I find a better p
 
 Large chunk sizes
 =================
+
+The following examples use assumed disk speeds and seek times. Larger
+chunks spread the cost of each seek over more data and reduce the number
+of files the datastore has to manage.
 
 It is important to notice that large chunk sizes are crucial for performance.
 We have a multi-user system, where different people can do different operations
