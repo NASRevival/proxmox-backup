@@ -1,3 +1,12 @@
+# Preserve stock targets unless an optional ARM build is selected.
+ifneq ($(filter-out 0,$(CONFIG_ARM32) $(CONFIG_DS213J)),)
+export CONFIG_ARM32 CONFIG_DS213J
+.PHONY: profile-build
+profile-build:
+	@out=$$(mktemp -d); trap 'rm -rf "$$out"' EXIT; \
+	lab/arm-build/configure "$$out/src" && \
+	CARGO_TARGET_DIR="$(CURDIR)/target/profile-$(CONFIG_ARM32)-$(CONFIG_DS213J)" "$$out/src/lab/arm-build/cargo"
+else
 include /usr/share/dpkg/default.mk
 include /usr/share/rustc/architecture.mk
 include defines.mk
@@ -258,3 +267,5 @@ upload: $(SERVER_DEB) $(CLIENT_DEB) $(RESTORE_DEB) $(DOC_DEB) $(STATIC_CLIENT_DE
 	tar cf - $(CLIENT_DEB) $(CLIENT_DBG_DEB) | ssh -X repoman@repo.proxmox.com upload --product "pve,pmg,pbs-client" --dist $(UPLOAD_DIST) --arch $(DEB_HOST_ARCH)
 	tar cf - $(STATIC_CLIENT_DEB) $(STATIC_CLIENT_DBG_DEB) | ssh -X repoman@repo.proxmox.com upload --product "pbs-client" --dist $(UPLOAD_DIST) --arch $(DEB_HOST_ARCH)
 	tar cf - $(RESTORE_DEB) $(RESTORE_DBG_DEB) | ssh -X repoman@repo.proxmox.com upload --product "pve" --dist $(UPLOAD_DIST) --arch $(DEB_HOST_ARCH)
+
+endif
