@@ -1,0 +1,59 @@
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -176,2 +176,3 @@
+ [dependencies]
++portable-atomic = "1.10"
+ anyhow.workspace = true
+--- a/pbs-client/Cargo.toml
++++ b/pbs-client/Cargo.toml
+@@ -8,2 +8,3 @@
+ [dependencies]
++portable-atomic = "1.10"
+ anyhow.workspace = true
+--- a/pbs-client/src/backup_stats.rs
++++ b/pbs-client/src/backup_stats.rs
+@@ -3,3 +3,4 @@
+ use std::sync::Arc;
+-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
++use portable_atomic::AtomicU64;
++use std::sync::atomic::{AtomicUsize, Ordering};
+ use std::time::Duration;
+--- a/src/backup/verify.rs
++++ b/src/backup/verify.rs
+@@ -2,3 +2,4 @@
+ use std::collections::HashSet;
+-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
++use portable_atomic::AtomicU64;
++use std::sync::atomic::{AtomicUsize, Ordering};
+ use std::sync::{Arc, Mutex};
+--- a/src/server/pull.rs
++++ b/src/server/pull.rs
+@@ -5,3 +5,4 @@
+ use std::io::Seek;
+-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
++use portable_atomic::AtomicU64;
++use std::sync::atomic::{AtomicUsize, Ordering};
+ use std::sync::{Arc, Mutex};
+--- a/src/api2/tape/restore.rs
++++ b/src/api2/tape/restore.rs
+@@ -1177,3 +1177,3 @@
+     let start_time = std::time::SystemTime::now();
+-    let bytes = Arc::new(std::sync::atomic::AtomicU64::new(0));
++    let bytes = Arc::new(portable_atomic::AtomicU64::new(0));
+     let bytes2 = bytes.clone();
+@@ -1572,3 +1572,3 @@
+     let start_time = std::time::SystemTime::now();
+-    let bytes = Arc::new(std::sync::atomic::AtomicU64::new(0));
++    let bytes = Arc::new(portable_atomic::AtomicU64::new(0));
+     let bytes2 = bytes.clone();
+--- a/pbs-buildcfg/build.rs
++++ b/pbs-buildcfg/build.rs
+@@ -26,6 +26,6 @@
+                 env::var("TARGET").as_deref(),
+-                Ok("armv7-unknown-linux-gnueabihf" | "arm-unknown-linux-gnueabihf")
++                Ok("armv5te-unknown-linux-gnueabi")
+             ) =>
+         {
+-            "arm-linux-gnueabihf"
++            "arm-linux-gnueabi"
+         }

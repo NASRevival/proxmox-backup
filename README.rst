@@ -1,9 +1,9 @@
 Experimental ARM32 builds for Proxmox Backup Server
 **************************************************
 
-This community fork adds opt-in armhf support and a Synology DS213j
-profile to the PBS 4.2.15-1 source tree. Normal builds retain the upstream
-code. It is an experimental port, not an official Proxmox release.
+This community fork adds opt-in armhf and armel support to the PBS
+4.2.15-1 source tree. Normal builds retain the upstream code.
+The experimental ports are independent of Proxmox.
 The reference version is pinned for reproducibility and does not include
 later upstream fixes.
 
@@ -12,17 +12,29 @@ From a Git checkout, choose one of the following commands::
     lab/arm-build/configure build/native
     CONFIG_ARM32=1 lab/arm-build/configure build/arm32
     CONFIG_DS213J=1 lab/arm-build/configure build/ds213j
+    CONFIG_ARMEL=1 lab/arm-build/configure build/armel
 
 See the `Docker build instructions and hardware measurements <lab/arm-build/README.md>`_
 for the next steps. The DS213j option enables armhf and the board-specific
-CPU flags. The default profile applies neither patch. Run
+CPU flags. The HS-210 uses the ARMv5TE soft-float armel profile.
+The default profile applies no ARM patches. Run
 ``lab/arm-build/test-profiles`` to check the source selection.
 
-The native API, proxy and manager were linked on x86-64. Both ARM
-profiles passed Cargo check with the pinned sources. The DS213j build was
-also used in a separate hardware project. This repository provides
-sources and build recipes only. It does not contain a NAS installer,
-firmware dumps, backup data or preconfigured accounts.
+The native API, proxy and manager were linked on x86-64. The two
+armhf profiles passed Cargo check with the pinned sources.
+This repository provides source code and build recipes. Each hardware
+project documents its own installation and recovery steps.
+
+Measured on a QNAP HS-210
+=========================
+
+A running Linux container produced a 13.634 GiB root archive on the
+Kirkwood HS-210 with 512 MiB of RAM. PBS reported **6.89 MiB/s** for
+new data, **17.26 MiB/s** for restore and **10.48 MiB/s** for decoded
+verification data. This was a direct backup from PVE. The restored
+container ran in isolation with all five expected Docker services.
+See the `HS-210 test notes <https://github.com/NASRevival/hs210/blob/main/TESTS.md>`_
+for the measurement method and limitations.
 
 Measured on a Synology DS213j
 =============================

@@ -11,6 +11,15 @@ mkdir -p "$CARGO_TARGET_DIR"
 args=()
 case "$profile" in
     amd64) [[ $target == x86_64-unknown-linux-gnu ]] ;;
+    armel)
+        [[ $target == armv5te-unknown-linux-gnueabi ]]
+        export CC_armv5te_unknown_linux_gnueabi=arm-linux-gnueabi-gcc
+        export CXX_armv5te_unknown_linux_gnueabi=arm-linux-gnueabi-g++
+        export CFLAGS_armv5te_unknown_linux_gnueabi="-march=armv5te -mfloat-abi=soft -marm"
+        export CXXFLAGS_armv5te_unknown_linux_gnueabi="$CFLAGS_armv5te_unknown_linux_gnueabi"
+        export CARGO_TARGET_ARMV5TE_UNKNOWN_LINUX_GNUEABI_LINKER=arm-linux-gnueabi-gcc
+        export CARGO_PROFILE_RELEASE_OPT_LEVEL=2 CARGO_PROFILE_RELEASE_DEBUG=0 CARGO_PROFILE_RELEASE_LTO=false
+        export CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS:-4} ;;
     arm32|ds213j)
         [[ $target == arm-unknown-linux-gnueabihf ]]
         flags=''
@@ -19,19 +28,21 @@ case "$profile" in
         fi
         export CARGO_TARGET_ARM_UNKNOWN_LINUX_GNUEABIHF_RUSTFLAGS="$flags"
         export CARGO_TARGET_ARM_UNKNOWN_LINUX_GNUEABIHF_LINKER=arm-linux-gnueabihf-gcc
-        export CARGO_PROFILE_RELEASE_OPT_LEVEL=3 CARGO_PROFILE_RELEASE_DEBUG=0 CARGO_PROFILE_RELEASE_LTO=false
-        if [[ ${1:-} != termproxy ]]; then
-            deps=$(mktemp -d "$CARGO_TARGET_DIR/deps.XXXXXXXX")
-            trap 'rm -rf "$deps"' EXIT
-            for name in proxmox-sys-1.0.6 proxmox-apt-history-0.1.2; do
-                cp -r "/usr/share/cargo/registry/$name" "$deps/"
-                chmod -R u+w "$deps/$name"
-                patch -s --fuzz=0 -d "$deps/$name" -p1 < "lab/arm-build/patches/$name.patch"
-                args+=(--config "patch.crates-io.${name%-*}.path=\"$deps/$name\"")
-            done
-        fi ;;
+        export CARGO_PROFILE_RELEASE_OPT_LEVEL=3 CARGO_PROFILE_RELEASE_DEBUG=0 CARGO_PROFILE_RELEASE_LTO=false ;;
     *) exit 2 ;;
 esac
+if [[ $profile != amd64 && ${1:-} != termproxy ]]; then
+    deps=$(mktemp -d "$CARGO_TARGET_DIR/deps.XXXXXXXX")
+    trap 'rm -rf "$deps"' EXIT
+    crates=(proxmox-sys-1.0.6 proxmox-apt-history-0.1.2)
+    if [[ $profile == armel ]]; then crates+=(proxmox-s3-client-1.4.3); fi
+    for name in "${crates[@]}"; do
+        cp -r "/usr/share/cargo/registry/$name" "$deps/"
+        chmod -R u+w "$deps/$name"
+        patch -s --fuzz=0 -d "$deps/$name" -p1 < "lab/arm-build/patches/$name.patch"
+        args+=(--config "patch.crates-io.${name%-*}.path=\"$deps/$name\"")
+    done
+fi
 if [[ ${1:-} == termproxy ]]; then
     shift
     cd target/pve-xtermjs/termproxy

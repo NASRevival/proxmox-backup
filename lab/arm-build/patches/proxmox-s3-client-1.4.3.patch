@@ -1,0 +1,18 @@
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -203,3 +203,6 @@
+     "dep:proxmox-sys",
+     "dep:proxmox-time",
+ ]
++
++[dependencies.portable-atomic]
++version = "1.10"
+--- a/src/shared_request_counters.rs
++++ b/src/shared_request_counters.rs
+@@ -2,5 +2,5 @@
+ use std::mem::MaybeUninit;
+ use std::path::{Path, PathBuf};
+-use std::sync::atomic::{AtomicU64, Ordering};
++use portable_atomic::{AtomicU64, Ordering};
+ use std::sync::{Arc, RwLock};
+ use std::time::Duration;

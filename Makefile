@@ -1,11 +1,11 @@
 # Preserve stock targets unless an optional ARM build is selected.
-ifneq ($(filter-out 0,$(CONFIG_ARM32) $(CONFIG_DS213J)),)
-export CONFIG_ARM32 CONFIG_DS213J
+ifneq ($(filter-out 0,$(CONFIG_ARM32) $(CONFIG_DS213J) $(CONFIG_ARMEL)),)
+export CONFIG_ARM32 CONFIG_DS213J CONFIG_ARMEL
 .PHONY: profile-build
 profile-build:
 	@out=$$(mktemp -d); trap 'rm -rf "$$out"' EXIT; \
 	lab/arm-build/configure "$$out/src" && \
-	CARGO_TARGET_DIR="$(CURDIR)/target/profile-$(CONFIG_ARM32)-$(CONFIG_DS213J)" "$$out/src/lab/arm-build/cargo"
+	CARGO_TARGET_DIR="$(CURDIR)/target/profile-$(CONFIG_ARM32)-$(CONFIG_DS213J)$(if $(filter 1,$(CONFIG_ARMEL)),-armel)" "$$out/src/lab/arm-build/cargo"
 else
 include /usr/share/dpkg/default.mk
 include /usr/share/rustc/architecture.mk
