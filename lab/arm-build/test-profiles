@@ -3,22 +3,35 @@ set -euo pipefail
 cd "$(dirname "$0")/../.."
 work=$(mktemp -d "$PWD/.profile-test.XXXXXXXX")
 trap 'rm -rf "$work"' EXIT
-unset CARGO_BUILD_TARGET CONFIG_ARM32 CONFIG_DS213J
+unset CARGO_BUILD_TARGET CONFIG_ARM32 CONFIG_DS213J CONFIG_ARMEL
 cfg=lab/arm-build/configure
 "$cfg" "$work/default"
 CARGO_BUILD_TARGET=arm-unknown-linux-gnueabihf "$cfg" "$work/arm"
 CONFIG_DS213J=1 "$cfg" "$work/board"
-for tree in default arm board; do
+CONFIG_ARMEL=1 "$cfg" "$work/armel"
+CARGO_BUILD_TARGET=armv5te-unknown-linux-gnueabi "$cfg" "$work/soft"
+for tree in default arm board armel soft; do
     test -e "$work/$tree/pbs-buildcfg/build.rs"
 done
 ! grep -q 'arm-linux-gnueabihf' "$work/default/pbs-buildcfg/build.rs" || exit 1
 test ! -e "$work/arm/examples/verified-pull-speed.rs"
 test -e "$work/board/examples/verified-pull-speed.rs"
+diff --no-dereference -qr "$work/armel" "$work/soft"
+test "$(sed -n 1p "$work/armel/lab/profile")" = armel
+test "$(sed -n 2p "$work/armel/lab/profile")" = armv5te-unknown-linux-gnueabi
+grep -q '"arm-linux-gnueabi"' "$work/armel/pbs-buildcfg/build.rs"
+grep -q 'portable_atomic::AtomicU64' "$work/armel/src/server/pull.rs"
 export GIT_CEILING_DIRECTORIES="$work"
+git -C "$work/armel" apply -R "$PWD/lab/arm-build/armel.patch"
+diff --no-dereference -qr --exclude=lab "$work/arm" "$work/armel"
 git -C "$work/board" apply -R "$PWD/lab/arm-build/ds213j.patch"
 diff --no-dereference -qr --exclude=lab "$work/arm" "$work/board"
 git -C "$work/arm" apply -R "$PWD/lab/arm-build/arm32.patch"
 diff --no-dereference -qr --exclude=lab "$work/default" "$work/arm"
 if CONFIG_ARM32=0 CONFIG_DS213J=1 "$cfg" "$work/invalid"; then exit 1; fi
 if CARGO_BUILD_TARGET=x86_64-unknown-linux-gnu CONFIG_ARM32=1 "$cfg" "$work/invalid"; then exit 1; fi
+if CONFIG_ARM32=0 CONFIG_ARMEL=1 "$cfg" "$work/invalid"; then exit 1; fi
+if CONFIG_ARMEL=1 CONFIG_DS213J=1 "$cfg" "$work/invalid"; then exit 1; fi
+if CONFIG_ARMEL=1 CARGO_BUILD_TARGET=arm-unknown-linux-gnueabihf "$cfg" "$work/invalid"; then exit 1; fi
+if CONFIG_ARMEL=0 CARGO_BUILD_TARGET=armv5te-unknown-linux-gnueabi "$cfg" "$work/invalid"; then exit 1; fi
 echo 'Build profiles passed'

@@ -9,25 +9,28 @@ riscv64 is unchanged. This Docker recipe targets an x86-64 host.
 |---|---|
 | No options | Original amd64 PBS, unmodified Cargo dependencies |
 | CARGO_BUILD_TARGET=arm-unknown-linux-gnueabihf or CONFIG_ARM32=1 | ARM hard-float compatibility and two dependency patches |
+| CARGO_BUILD_TARGET=armv5te-unknown-linux-gnueabi or CONFIG_ARMEL=1 | ARMv5TE soft-float, ARM32 compatibility and portable 64-bit counters |
 | CONFIG_DS213J=1 | Implies ARM32, adds the verified pull optimization and Cortex-A9 / VFPv3-D16 flags |
 
 Contradictory settings fail. Configure a new directory when changing profiles.
 The ARM mapping in pbs-buildcfg uses the same Cargo architecture probe as
-upstream ARM64 and also checks the hard-float target. This wrapper supports
-the two triples in the table. The image build for the NAS needs ds213j.
+upstream ARM64 and checks the exact target triple to select the Debian library path.
+The DS213j and armel profiles are mutually exclusive.
 
 From the project root choose **one** configuration per output directory.
 
 ```bash
 lab/arm-build/configure build/native
 CONFIG_ARM32=1 lab/arm-build/configure build/arm32
+CONFIG_ARMEL=1 lab/arm-build/configure build/armel
 CONFIG_DS213J=1 lab/arm-build/configure build/ds213j
 ```
 
 For a native toolchain with the matching Debian Rust sources, Rust target,
 ARM linker and development packages installed, use the configured tree
 and run lab/arm-build/cargo. Alternatively, from the Git checkout run
-`make CONFIG_ARM32=1` or `make CONFIG_DS213J=1`. The latter two commands
+`make CONFIG_ARM32=1` or `make CONFIG_DS213J=1`,
+or select `make CONFIG_ARMEL=1`. These commands
 export the current commit into a temporary directory and retain binaries
 under target/profile-*. With no options, make uses the upstream rules.
 
@@ -51,6 +54,26 @@ checks from the original checkout use lab/arm-build/test-profiles.
 The DS213j has VFPv3-D16. The generic hard-float Rust runtime supports its 16 registers. Application crates still target ARMv7 with explicit D16 flags. The armv7 Rust 1.94.1 runtime uses d16 in the __aeabi_ul2d conversion helper and traps on this CPU. The DS213j system test disables NEON and VFP-D32 in QEMU to exercise both PBS daemons on that profile.
 
 The test writes a real fixed index with logical offsets beyond 4 GiB. Cargo runs the resulting ARM test executable via QEMU user-mode emulation. The compiled binaries appear under `target/arm-lab/arm-unknown-linux-gnueabihf/release/`. For a system integration test, use the separate Debian VM and the synthetic PBS source.
+
+## ARMv5TE soft-float
+
+The armel profile applies the common ARM32 changes in a fresh export.
+It then selects `arm-linux-gnueabi` and uses `portable-atomic` for 64-bit
+counters in PBS, pbs-client and proxmox-s3-client. The build uses the GNU
+EABI cross compiler and optimization level 2. Keep the Linux ARM kuser
+helpers enabled (version 5 or later) for shared 64-bit atomics.
+The builder runs the test with an emulated ARM926 CPU.
+
+```bash
+CONFIG_ARMEL=1 lab/arm-build/configure build/armel
+../backup-builder/build build/armel
+../backup-builder/build build/armel test --release -p pbs-datastore --lib fixed_index::tests::test_grow_to_multiples_of_chunk_size
+```
+
+The armel dependency patches expect proxmox-sys 1.0.6,
+proxmox-apt-history 0.1.2 and proxmox-s3-client 1.4.3. The tested
+portable-atomic version is 1.10.0. See the [HS-210 build guide](https://github.com/NASRevival/hs210/tree/main/pbs)
+for the web interface, termproxy and packaging.
 
 ## DS213j hardware measurements
 
